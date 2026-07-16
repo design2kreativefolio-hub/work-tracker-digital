@@ -46,12 +46,18 @@ INSTALLED_APPS = [
     'django.contrib.messages',
     'django.contrib.staticfiles',
     'rest_framework',
+    'rest_framework_simplejwt',
     'corsheaders',
     'api',
+    'accounts',
+    'tracker',
 ]
+
+AUTH_USER_MODEL = 'accounts.User'
 
 MIDDLEWARE = [
     'django.middleware.security.SecurityMiddleware',
+    'whitenoise.middleware.WhiteNoiseMiddleware',
     'corsheaders.middleware.CorsMiddleware',
     'django.contrib.sessions.middleware.SessionMiddleware',
     'django.middleware.common.CommonMiddleware',
@@ -59,6 +65,7 @@ MIDDLEWARE = [
     'django.contrib.auth.middleware.AuthenticationMiddleware',
     'django.contrib.messages.middleware.MessageMiddleware',
     'django.middleware.clickjacking.XFrameOptionsMiddleware',
+    'config.middleware.NoCacheApiMiddleware',
 ]
 
 ROOT_URLCONF = 'config.urls'
@@ -84,11 +91,16 @@ WSGI_APPLICATION = 'config.wsgi.application'
 # Database
 # https://docs.djangoproject.com/en/6.0/ref/settings/#databases
 
+# Uses Postgres via DATABASE_URL when set (e.g. Railway's managed Postgres
+# add-on automatically injects this). Falls back to local SQLite for dev,
+# where there's no ephemeral-filesystem concern since it's your own machine.
+import dj_database_url
+
 DATABASES = {
-    'default': {
-        'ENGINE': 'django.db.backends.sqlite3',
-        'NAME': BASE_DIR / 'db.sqlite3',
-    }
+    'default': dj_database_url.config(
+        default=f"sqlite:///{BASE_DIR / 'db.sqlite3'}",
+        conn_max_age=600,
+    )
 }
 
 
@@ -127,6 +139,17 @@ USE_TZ = True
 # https://docs.djangoproject.com/en/6.0/howto/static-files/
 
 STATIC_URL = 'static/'
+STATIC_ROOT = BASE_DIR / 'staticfiles'
+# Plain Django storage (hashed filenames for cache-busting), not
+# WhiteNoise's Compressed* variants — those pre-gzip/brotli files using a
+# thread pool at collectstatic time, which fails with "can't start new
+# thread" under shared-hosting process/thread limits (CloudLinux LVE).
+# WhiteNoiseMiddleware still serves these files fine at runtime either way.
+STORAGES = {
+    'staticfiles': {
+        'BACKEND': 'django.contrib.staticfiles.storage.ManifestStaticFilesStorage',
+    },
+}
 
 # Default primary key field type
 # https://docs.djangoproject.com/en/6.0/ref/settings/#default-auto-field
@@ -137,10 +160,28 @@ DEFAULT_AUTO_FIELD = 'django.db.models.BigAutoField'
 # Django REST Framework
 # https://www.django-rest-framework.org/api-guide/settings/
 
+from datetime import timedelta
+
 REST_FRAMEWORK = {
-    'DEFAULT_PAGINATION_CLASS': 'rest_framework.pagination.PageNumberPagination',
-    'PAGE_SIZE': 20,
+    'DEFAULT_AUTHENTICATION_CLASSES': (
+        'rest_framework_simplejwt.authentication.JWTAuthentication',
+    ),
+    'DEFAULT_PAGINATION_CLASS': None,
 }
+
+SIMPLE_JWT = {
+    'ACCESS_TOKEN_LIFETIME': timedelta(hours=2),
+    'REFRESH_TOKEN_LIFETIME': timedelta(days=14),
+    'ROTATE_REFRESH_TOKENS': True,
+    'AUTH_HEADER_TYPES': ('Bearer',),
+}
+
+# Secret code required to self-register as Manager (super-admin) instead of Marketer.
+MANAGER_INVITE_CODE = os.environ.get('MANAGER_INVITE_CODE', '')
+
+# Secret code required to self-register as a Digital Marketer. Not required
+# when a Manager creates an employee account directly from the Team page.
+MARKETER_REFERRAL_CODE = os.environ.get('MARKETER_REFERRAL_CODE', '')
 
 
 # CORS
@@ -149,3 +190,41 @@ REST_FRAMEWORK = {
 CORS_ALLOWED_ORIGINS = os.environ.get(
     'CORS_ALLOWED_ORIGINS', 'http://localhost:3000'
 ).split(',')
+
+# Required by Django whenever a POST comes in over HTTPS from a host in
+# ALLOWED_HOSTS (e.g. the Django admin login form). Set to your real
+# origin(s) in production, e.g. https://tracker.kreativefolio.com
+CSRF_TRUSTED_ORIGINS = [o for o in os.environ.get('CSRF_TRUSTED_ORIGINS', '').split(',') if o]
+
+# HTTPS hardening — only once the site is actually live behind SSL, so
+# local http://127.0.0.1 development still works normally.
+if not DEBUG:
+    # Railway/Render/etc. terminate SSL at their edge proxy and forward
+    # plain HTTP internally — without this, Django can't tell the original
+    # request was HTTPS and SECURE_SSL_REDIRECT causes an infinite redirect
+    # loop. Harmless on cPanel too, since that proxy header simply won't
+    # be present there and Django ignores this in that case.
+    SECURE_PROXY_SSL_HEADER = ('HTTP_X_FORWARDED_PROTO', 'https')
+    SECURE_SSL_REDIRECT = os.environ.get('DJANGO_SECURE_SSL_REDIRECT', 'True') == 'True'
+    SESSION_COOKIE_SECURE = True
+    CSRF_COOKIE_SECURE = True
+    SECURE_HSTS_SECONDS = 60 * 60 * 24 * 7  # 1 week; raise once confident HTTPS is stable
+    SECURE_HSTS_INCLUDE_SUBDOMAINS = True
+
+
+# Email (used for password reset links)
+# Defaults to printing emails to the console so local dev needs no real
+# SMTP setup. Set EMAIL_BACKEND + the EMAIL_HOST_* vars in .env for
+# production — most cPanel hosts give you an SMTP mail account for this.
+
+EMAIL_BACKEND = os.environ.get('EMAIL_BACKEND', 'django.core.mail.backends.console.EmailBackend')
+EMAIL_HOST = os.environ.get('EMAIL_HOST', '')
+EMAIL_PORT = int(os.environ.get('EMAIL_PORT', '587'))
+EMAIL_HOST_USER = os.environ.get('EMAIL_HOST_USER', '')
+EMAIL_HOST_PASSWORD = os.environ.get('EMAIL_HOST_PASSWORD', '')
+EMAIL_USE_TLS = os.environ.get('EMAIL_USE_TLS', 'True') == 'True'
+DEFAULT_FROM_EMAIL = os.environ.get('DEFAULT_FROM_EMAIL', 'no-reply@kreativefolio.com')
+
+# Origin of the frontend, used to build the password reset link that gets
+# emailed out (the backend doesn't otherwise know where the SPA is hosted).
+FRONTEND_URL = os.environ.get('FRONTEND_URL', 'http://localhost:3000')

@@ -32,6 +32,10 @@ yarn-error.log*
 
 # env files (can opt-in for committing if needed)
 .env*
+# .env.production has no secrets — just the empty NEXT_PUBLIC_API_URL
+# override needed for same-origin production builds. Must be committed
+# or a fresh clone silently builds pointing at localhost.
+!.env.production
 
 # vercel
 .vercel
